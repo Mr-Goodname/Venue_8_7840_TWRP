@@ -1,0 +1,24 @@
+diff --git a/Android.mk b/Android.mk
+--- a/Android.mk
++++ b/Android.mk
+@@ -745,6 +745,11 @@ $(sepolicy.recovery.conf): $(call build_policy, $(sepolicy_build_files), \
+                            $(BOARD_ODM_SEPOLICY_DIRS))
+ 	$(transform-policy-to-conf)
+ 	$(hide) sed '/dontaudit/d' $@ > $@.dontaudit
++ifeq ($(BOARD_RECOVERY_POLICYVERS),28)
++	# The 3.10.62 kernel cannot consume ioctl extended permissions.
++	$(hide) sed -z 's/\n[[:blank:]]*\(allow\|auditallow\|dontaudit\|neverallow\)xperm[^;]*;/\n/g' $@ > $@.compat28
++	$(hide) mv $@.compat28 $@
++endif
+ ifeq ($(SELINUX_IGNORE_NEVERALLOWS),true)
+ 	$(hide) sed -z 's/\n\s*neverallow[^;]*;/\n/g' $@ > $@.neverallow
+ 	$(hide) mv $@.neverallow $@
+@@ -753,7 +758,7 @@ $(LOCAL_BUILT_MODULE): $(sepolicy.recovery.conf) $(HOST_OUT_EXECUTABLES)/checkpolicy \
+                        $(HOST_OUT_EXECUTABLES)/sepolicy-analyze
+ 	@mkdir -p $(dir $@)
+ 	$(hide) $(CHECKPOLICY_ASAN_OPTIONS) $(HOST_OUT_EXECUTABLES)/checkpolicy -M -c \
+-		$(POLICYVERS) -o $@.tmp $<
++		$(or $(BOARD_RECOVERY_POLICYVERS),$(POLICYVERS)) -o $@.tmp $<
+ 	$(hide) $(HOST_OUT_EXECUTABLES)/sepolicy-analyze $@.tmp permissive > $@.permissivedomains
+ 	$(hide) if [ "$(TARGET_BUILD_VARIANT)" = "user" -a -s $@.permissivedomains ]; then \
+ 		echo "==========" 1>&2; \

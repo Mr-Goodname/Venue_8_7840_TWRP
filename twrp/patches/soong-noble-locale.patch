@@ -1,0 +1,12 @@
+diff --git a/ui/build/config.go b/ui/build/config.go
+--- a/ui/build/config.go
++++ b/ui/build/config.go
+@@ -286,7 +286,7 @@ func (c *configImpl) configureLocale(ctx Context) {
+ 	}
+ 
+ 	// The for LANG, use C.UTF-8 if it exists (Debian currently, proposed
+ 	// for others)
+-	if inList("C.UTF-8", locales) {
++	if inList("C.UTF-8", locales) || inList("C.utf8", locales) {
+ 		c.environ.Set("LANG", "C.UTF-8")
+ 	} else if inList("en_US.UTF-8", locales) {

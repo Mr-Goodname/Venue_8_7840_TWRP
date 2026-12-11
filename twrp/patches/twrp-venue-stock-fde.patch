@@ -1,0 +1,180 @@
+diff --git a/Android.mk b/Android.mk
+index aedb3f9..85b6ed2 100755
+--- a/Android.mk
++++ b/Android.mk
+@@ -348,7 +348,9 @@ ifeq ($(TW_INCLUDE_CRYPTO), true)
+     LOCAL_CFLAGS += -DTW_INCLUDE_CRYPTO
+     LOCAL_SHARED_LIBRARIES += libcryptfsfde libgpt_twrp
+     LOCAL_C_INCLUDES += external/boringssl/src/include
+-    ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 24; echo $$?),0)
++    ifeq ($(TW_INTEL_KEYMASTER0),true)
++        TW_INCLUDE_CRYPTO_FBE := false
++    else ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 24; echo $$?),0)
+         TW_INCLUDE_CRYPTO_FBE := true
+         LOCAL_CFLAGS += -DTW_INCLUDE_FBE
+         LOCAL_SHARED_LIBRARIES += libe4crypt
+diff --git a/crypto/fde/Android.mk b/crypto/fde/Android.mk
+index aafd7a0..9e56ac0 100644
+--- a/crypto/fde/Android.mk
++++ b/crypto/fde/Android.mk
+@@ -14,7 +14,9 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -lt 23; echo $$?),0)
+     LOCAL_CPPFLAGS := -std=c++11
+ endif
+ 
+-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 26; echo $$?),0)
++ifeq ($(TW_INTEL_KEYMASTER0),true)
++    LOCAL_CFLAGS += -DTW_KEYMASTER_MAX_API=1 -DTW_INTEL_KEYMASTER0 -Wno-unused-variable -Wno-unused-parameter
++else ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 26; echo $$?),0)
+     #8.0 or higher
+     LOCAL_C_INCLUDES +=  external/boringssl/src/include
+     LOCAL_SHARED_LIBRARIES += libselinux libc libc++ libbase libcrypto libcutils libkeymaster_messages libhardware libprotobuf-cpp-lite libe4crypt android.hardware.keymaster@3.0 libkeystore_binder libhidlbase libutils libbinder
+@@ -69,7 +71,9 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -lt 23; echo $$?),0)
+     LOCAL_CPPFLAGS := -std=c++11
+ endif
+ 
+-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 26; echo $$?),0)
++ifeq ($(TW_INTEL_KEYMASTER0),true)
++    LOCAL_CFLAGS += -DTW_KEYMASTER_MAX_API=1 -DTW_INTEL_KEYMASTER0 -Wno-unused-variable -Wno-unused-parameter
++else ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 26; echo $$?),0)
+     #8.0 or higher
+     LOCAL_C_INCLUDES +=  external/boringssl/src/include
+     LOCAL_SHARED_LIBRARIES += libselinux libc libc++ libbase libcrypto libcutils libkeymaster_messages libhardware libprotobuf-cpp-lite libe4crypt android.hardware.keymaster@3.0 libkeystore_binder libhidlbase libutils libbinder
+diff --git a/crypto/fde/cryptfs.cpp b/crypto/fde/cryptfs.cpp
+index 9750b25..df56b6e 100644
+--- a/crypto/fde/cryptfs.cpp
++++ b/crypto/fde/cryptfs.cpp
+@@ -35,6 +35,7 @@
+ #include <sys/param.h>
+ #include <string.h>
+ #include <sys/mount.h>
++#include <sys/socket.h>
+ #include <openssl/evp.h>
+ #include <openssl/sha.h>
+ #include <errno.h>
+@@ -412,6 +413,64 @@ void set_partition_data(const char* block_device, const char* key_location, cons
+   strcpy(file_system, fs);
+ }
+ 
++#ifdef TW_INTEL_KEYMASTER0
++static int intel_keymaster_sign(const crypt_mnt_ftr* footer, const uint8_t* input,
++                               size_t input_size, uint8_t** signature, size_t* signature_size)
++{
++    if (footer->keymaster_blob_size == 0 || footer->keymaster_blob_size > KEYMASTER_BLOB_SIZE ||
++        input_size != RSA_KEY_SIZE_BYTES) {
++        return -1;
++    }
++
++    // Use an isolated process so the Android 5.1 HAL can load its original libraries.
++    int channel[2];
++    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) return -1;
++    const pid_t pid = fork();
++    if (pid == 0) {
++        close(channel[0]);
++        if (dup2(channel[1], STDIN_FILENO) < 0 || dup2(channel[1], STDOUT_FILENO) < 0)
++            _exit(126);
++        close(channel[1]);
++        execl("/sbin/sh", "sh", "/sbin/venue-keymaster.sh", nullptr);
++        _exit(127);
++    }
++
++    close(channel[1]);
++    if (pid < 0) {
++        close(channel[0]);
++        return -1;
++    }
++
++    uint32_t blob_size = footer->keymaster_blob_size;
++    iovec pieces[] = {{&blob_size, sizeof(blob_size)},
++                      {const_cast<uint8_t*>(footer->keymaster_blob), blob_size},
++                      {const_cast<uint8_t*>(input), input_size}};
++    msghdr request = {};
++    request.msg_iov = pieces;
++    request.msg_iovlen = sizeof(pieces) / sizeof(pieces[0]);
++    uint8_t reply[RSA_KEY_SIZE_BYTES];
++    const ssize_t sent = TEMP_FAILURE_RETRY(sendmsg(channel[0], &request, MSG_NOSIGNAL));
++    shutdown(channel[0], SHUT_WR);
++    ssize_t received = -1;
++    if (sent == static_cast<ssize_t>(sizeof(blob_size) + blob_size + input_size)) {
++        received = TEMP_FAILURE_RETRY(recv(channel[0], reply, sizeof(reply), MSG_WAITALL));
++    }
++    close(channel[0]);
++
++    int status;
++    if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) != pid ||
++        !WIFEXITED(status) || WEXITSTATUS(status) || received != sizeof(reply)) {
++        SLOGE("Intel Keymaster could not sign the cryptfs request\\n");
++        return -1;
++    }
++    *signature = static_cast<uint8_t*>(malloc(sizeof(reply)));
++    if (!*signature) return -1;
++    memcpy(*signature, reply, sizeof(reply));
++    *signature_size = sizeof(reply);
++    return 0;
++}
++#endif
++
+ /* This signs the given object using the keymaster key. */
+ static int keymaster_sign_object(struct crypt_mnt_ftr *ftr,
+                                  const unsigned char *object,
+@@ -468,6 +527,10 @@ static int keymaster_sign_object(struct crypt_mnt_ftr *ftr,
+             return -1;
+     }
+ 
++#ifdef TW_INTEL_KEYMASTER0
++    return intel_keymaster_sign(ftr, to_sign, to_sign_size, signature, signature_size);
++#endif
++
+     int rc = -1;
+ 
+ #if TW_KEYMASTER_MAX_API >= 1
+@@ -943,7 +1006,7 @@ static int get_crypt_ftr_and_key(struct crypt_mnt_ftr *crypt_ftr)
+     SLOGE("Unexpected value for crypto key location\n");
+     return -1;
+   }
+-  if ( (fd = open(fname, O_RDWR|O_CLOEXEC)) < 0) {
++  if ( (fd = open(fname, O_RDONLY|O_CLOEXEC)) < 0) {
+     SLOGE("Cannot open footer file %s for get\n", fname);
+     return -1;
+   }
+@@ -1090,7 +1153,7 @@ static int load_crypto_mapping_table(struct crypt_mnt_ftr *crypt_ftr,
+ #endif
+ 
+   crypt_params += strlen(crypt_params) + 1;
+-  crypt_params = (char *) (((unsigned long)crypt_params + 7) & ~8); /* Align to an 8 byte boundary */
++  crypt_params = (char *) (((unsigned long)crypt_params + 7) & ~7UL); /* Align to an 8 byte boundary */
+   tgt->next = crypt_params - buffer;
+ 
+   for (i = 0; i < TABLE_LOAD_RETRIES; i++) {
+@@ -1535,6 +1598,10 @@ static int try_mount_multiple_fs(const char *crypto_blkdev,
+                                  const char *mount_point,
+                                  const char *file_system)
+ {
++#ifdef TW_INTEL_KEYMASTER0
++    // A validation mount must not replay the stock ext4 journal.
++    return mount(crypto_blkdev, mount_point, file_system, MS_RDONLY, "noload") != 0;
++#endif
+     if (!mount(crypto_blkdev, mount_point, file_system, 0, NULL))
+         return 0;
+     if (strcmp(file_system, "ext4") &&
+diff --git a/partition.cpp b/partition.cpp
+index 3f25772..981a62c 100755
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1578,13 +1578,16 @@ bool TWPartition::Mount(bool Display_Error) {
+ 		}
+ 	}
+ 
++	// Retain noload on mounts that must avoid replaying the ext4 journal.
++	const bool require_mount_options = Mount_Options == "noload";
+ 	string mount_fs = Current_File_System;
+ 	if (Current_File_System == "exfat" && TWFunc::Path_Exists("/sys/module/texfat"))
+ 		mount_fs = "texfat";
+ 
+ 	if (!exfat_mounted &&
+ 		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&
+-		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0) {
++		(require_mount_options ||
++		 mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0)) {
+ #ifdef TW_NO_EXFAT_FUSE
+ 		if (Current_File_System == "exfat") {
+ 			LOGINFO("Mounting exfat failed, trying vfat...\n");

@@ -1,0 +1,135 @@
+diff --git a/libpixelflinger/scanline.cpp b/libpixelflinger/scanline.cpp
+index 4cc23c7..0c046a9 100644
+--- a/libpixelflinger/scanline.cpp
++++ b/libpixelflinger/scanline.cpp
+@@ -324,6 +324,119 @@ void ggl_uninit_scanline(context_t* c)
+ 
+ // ----------------------------------------------------------------------------
+ 
++#if defined(__i386__)
++static uint32_t blend_gui_pixel(uint32_t src, uint32_t dst)
++{
++    const uint32_t alpha = src >> 24;
++    if (alpha == 0) return dst;
++    if (alpha == 255) return src;
++
++    // The two packed lanes are independent because their weights sum to 256.
++    constexpr uint32_t lanes = 0x00ff00ffu;
++    const uint32_t weight = alpha + (alpha >> 7);
++    const uint32_t inverse = 256 - weight;
++    const uint32_t rb = (src & lanes) * weight + (dst & lanes) * inverse;
++    const uint32_t ag = ((src >> 8) & lanes) * weight + ((dst >> 8) & lanes) * inverse;
++    return ((rb >> 8) & lanes) | (ag & (lanes << 8));
++}
++
++static void scanline_gui_solid_alpha(context_t* c)
++{
++    const surface_t& color = c->state.buffers.color;
++    const int left = c->iterators.xl;
++    auto* dest = reinterpret_cast<uint32_t*>(color.data) + c->iterators.y * color.stride + left;
++    for (int i = 0, count = c->iterators.xr - left; i < count; ++i)
++        dest[i] = blend_gui_pixel(c->packed, dest[i]);
++}
++
++template <typename Pixel, bool Swap, bool Blend, bool ReplaceAlpha = false>
++static void scanline_gui_texture(context_t* c)
++{
++    const texture_t& texture = c->state.texture[0];
++    const int left = c->iterators.xl;
++    const int row = c->iterators.y;
++    const int x = left + (texture.shade.is0 >> 16);
++    const int y = row + (texture.shade.it0 >> 16);
++    const int count = c->iterators.xr - left;
++    if (x < 0 || y < 0 || size_t(x + count) > texture.surface.width ||
++        size_t(y) >= texture.surface.height) {
++        scanline(c);
++        return;
++    }
++
++    const surface_t& color = c->state.buffers.color;
++    auto* dest = reinterpret_cast<uint32_t*>(color.data) + row * color.stride + left;
++    const auto* src = reinterpret_cast<const Pixel*>(texture.surface.data) +
++                      y * texture.surface.stride + x;
++    for (int i = 0; i < count; ++i) {
++        uint32_t pixel = src[i];
++        if (sizeof(Pixel) == 1)
++            pixel = (c->packed & 0x00ffffffu) | (pixel << 24);
++        if (ReplaceAlpha)
++            pixel = (pixel & 0x00ffffffu) | (c->packed & 0xff000000u);
++        if (Swap)
++            pixel = (pixel & 0xff00ff00u) | ((pixel & 0xffu) << 16) | ((pixel >> 16) & 0xffu);
++        dest[i] = Blend ? blend_gui_pixel(pixel, dest[i]) : pixel;
++    }
++}
++
++static bool pick_gui_scanline(context_t* c)
++{
++    const uint32_t format = c->state.buffers.color.format;
++    const uint32_t enables = c->state.enables;
++    if ((format != GGL_PIXEL_FORMAT_RGBA_8888 && format != GGL_PIXEL_FORMAT_BGRA_8888) ||
++        c->state.mask.color != 0xf ||
++        (enables & ~(GGL_ENABLE_TMUS | GGL_ENABLE_BLENDING | GGL_ENABLE_SCISSOR_TEST |
++                     GGL_ENABLE_DITHER))) {
++        return false;
++    }
++    const bool blend = enables & GGL_ENABLE_BLENDING;
++    if (blend && (c->state.blend.src != GGL_SRC_ALPHA ||
++                  c->state.blend.dst != GGL_ONE_MINUS_SRC_ALPHA || c->state.blend.alpha_separate)) {
++        return false;
++    }
++    if (!(enables & GGL_ENABLE_TMUS)) {
++        c->scanline = blend ? scanline_gui_solid_alpha : scanline_memset32;
++        c->init_y = init_y_packed;
++        return true;
++    }
++
++    const texture_t& texture = c->state.texture[0];
++    if (c->state.enabled_tmu != 1 || texture.env != GGL_REPLACE ||
++        texture.s_coord != GGL_ONE_TO_ONE || texture.t_coord != GGL_ONE_TO_ONE ||
++        texture.mag_filter != GGL_NEAREST || texture.min_filter != GGL_NEAREST) {
++        return false;
++    }
++
++    switch (texture.surface.format) {
++        case GGL_PIXEL_FORMAT_RGBX_8888:
++            c->scanline = format == GGL_PIXEL_FORMAT_BGRA_8888 ?
++                (blend ? scanline_gui_texture<uint32_t, true, true, true> :
++                         scanline_gui_texture<uint32_t, true, false, true>) :
++                (blend ? scanline_gui_texture<uint32_t, false, true, true> :
++                         scanline_gui_texture<uint32_t, false, false, true>);
++            break;
++        case GGL_PIXEL_FORMAT_A_8:
++            if (!blend) return false;
++            c->scanline = scanline_gui_texture<uint8_t, false, true>;
++            break;
++        case GGL_PIXEL_FORMAT_RGBA_8888:
++        case GGL_PIXEL_FORMAT_BGRA_8888:
++            if (texture.surface.format == format) {
++                c->scanline = blend ? scanline_gui_texture<uint32_t, false, true> : scanline_memcpy;
++            } else {
++                c->scanline = blend ? scanline_gui_texture<uint32_t, true, true> :
++                                      scanline_gui_texture<uint32_t, true, false>;
++            }
++            break;
++        default:
++            return false;
++    }
++    c->init_y = init_y_packed;
++    return true;
++}
++#endif
++
+ static void pick_scanline(context_t* c)
+ {
+ #if (!defined(DEBUG__CODEGEN_ONLY) || (DEBUG__CODEGEN_ONLY == 0))
+@@ -339,6 +452,10 @@ static void pick_scanline(context_t* c)
+     //    c->state.needs.n, c->state.needs.p,
+     //    c->state.needs.t[0], c->state.needs.t[1]);
+ 
++#if defined(__i386__)
++    if (pick_gui_scanline(c)) return;
++#endif
++
+     // first handle the special case that we cannot test with a filter
+     const uint32_t cb_format = GGL_READ_NEEDS(CB_FORMAT, c->state.needs.n);
+     if (GGL_READ_NEEDS(T_FORMAT, c->state.needs.t[0]) == cb_format) {

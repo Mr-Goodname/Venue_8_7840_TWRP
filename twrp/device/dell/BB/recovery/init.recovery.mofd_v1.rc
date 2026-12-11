@@ -1,0 +1,31 @@
+on early-init
+    insmod /lib/modules/tngdisp.ko
+    insmod /lib/modules/rmi4.ko
+
+on init
+    symlink /dev/block/pci/pci0000:00/0000:00:01.0/by-name /dev/block/by-name
+
+on boot
+    write /sys/devices/virtual/misc/watchdog/counter 0
+    start venue_watchdogd
+    start venue_thermald
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 413C
+    write /sys/class/android_usb/android0/idProduct B149
+    write /sys/class/android_usb/android0/iManufacturer Dell
+    write /sys/class/android_usb/android0/iProduct "Venue 8 7840 recovery"
+    write /sys/class/android_usb/android0/iSerial ${ro.serialno}
+    write /sys/class/android_usb/android0/f_ffs/aliases adb
+    write /sys/class/android_usb/android0/functions adb
+    write /sys/bus/pci/devices/0000:00:02.3/sdis 0
+    setprop sys.usb.config adb
+    start adbd
+    write /sys/class/android_usb/android0/enable 1
+
+service venue_watchdogd /sbin/watchdogd 60 20
+    oneshot
+    seclabel u:r:watchdogd:s0
+
+service venue_thermald /sbin/venue_thermald ROS
+    user root
+    seclabel u:r:recovery:s0

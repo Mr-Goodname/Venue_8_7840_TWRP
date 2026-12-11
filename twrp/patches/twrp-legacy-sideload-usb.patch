@@ -1,0 +1,51 @@
+diff --git a/adb_install.cpp b/adb_install.cpp
+index 291708c..45f30f6 100644
+--- a/adb_install.cpp
++++ b/adb_install.cpp
+@@ -44,8 +44,8 @@
+ 
+ static void set_usb_driver(bool enabled) {
+   char configfs[PROPERTY_VALUE_MAX];
+-  property_get("sys.usb.configfs", configfs, "false");
+-  if (strcmp(configfs, "false") == 0 || strcmp(configfs, "0") == 0)
++  property_get("sys.usb.configfs", configfs, "0");
++  if (strcmp(configfs, "1") == 0 || strcmp(configfs, "true") == 0)
+     return;
+ 
+   int fd = open("/sys/class/android_usb/android0/enable", O_WRONLY);
+diff --git a/minadbd/fuse_adb_provider.cpp b/minadbd/fuse_adb_provider.cpp
+index 9bd3f23..5e1ff15 100644
+--- a/minadbd/fuse_adb_provider.cpp
++++ b/minadbd/fuse_adb_provider.cpp
+@@ -17,12 +17,15 @@
+ #include "fuse_adb_provider.h"
+ 
+ #include <errno.h>
++#include <poll.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ #include <functional>
+ 
++#include <android-base/properties.h>
++
+ #include "adb.h"
+ #include "adb_io.h"
+ #include "fuse_sideload.h"
+@@ -50,7 +53,14 @@ int run_adb_fuse(int sfd, uint64_t file_size, uint32_t block_size) {
+   provider_vtab vtab;
+   vtab.read_block = std::bind(read_block_adb, ad, std::placeholders::_1, std::placeholders::_2,
+                               std::placeholders::_3);
+-  vtab.close = [&ad]() { WriteFdExactly(ad.sfd, "DONEDONE"); };
++  vtab.close = [&ad]() {
++    if (WriteFdExactly(ad.sfd, "DONEDONE") &&
++        android::base::GetBoolProperty("sys.usb.ffs.legacy_ss", false)) {
++      // The ADB event loop must forward the completion packet before minadbd exits.
++      pollfd host = {ad.sfd, POLLIN, 0};
++      TEMP_FAILURE_RETRY(poll(&host, 1, 2000));
++    }
++  };
+ 
+   return run_fuse_sideload(vtab, file_size, block_size);
+ }

@@ -1,0 +1,43 @@
+diff --git a/adb/daemon/usb.cpp b/adb/daemon/usb.cpp
+index 7869324..237b426 100644
+--- a/adb/daemon/usb.cpp
++++ b/adb/daemon/usb.cpp
+@@ -84,6 +84,14 @@ struct desc_v1 {
+     struct func_desc fs_descs, hs_descs;
+ } __attribute__((packed));
+ 
++// Older Intel kernels extend the version 1 header with an SS descriptor count.
++struct desc_v1_ss {
++    desc_v1::usb_functionfs_descs_head_v1 header;
++    __le32 ss_count;
++    struct func_desc fs_descs, hs_descs;
++    struct ss_func_desc ss_descs;
++} __attribute__((packed));
++
+ struct desc_v2 {
+     struct usb_functionfs_descs_head_v2 header;
+     // The rest of the structure depends on the flags in the header.
+@@ -275,7 +283,22 @@ bool init_functionfs(struct usb_handle* h) {
+             goto err;
+         }
+ 
+-        ret = adb_write(h->control, &v2_descriptor, sizeof(v2_descriptor));
++        if (android::base::GetBoolProperty("sys.usb.ffs.legacy_ss", false)) {
++            desc_v1_ss legacy = {
++                {cpu_to_le32(FUNCTIONFS_DESCRIPTORS_MAGIC), cpu_to_le32(sizeof(desc_v1_ss)),
++                 cpu_to_le32(3), cpu_to_le32(3)},
++                cpu_to_le32(5), fs_descriptors, hs_descriptors, ss_descriptors,
++            };
++            legacy.ss_descs.source_comp.bMaxBurst = 0;
++            legacy.ss_descs.sink_comp.bMaxBurst = 0;
++            ret = adb_write(h->control, &legacy, sizeof(legacy));
++            if (ret < 0) {
++                PLOG(ERROR) << "cannot write Intel legacy FunctionFS descriptors";
++                goto err;
++            }
++        } else {
++            ret = adb_write(h->control, &v2_descriptor, sizeof(v2_descriptor));
++        }
+         if (ret < 0) {
+             v1_descriptor.header.magic = cpu_to_le32(FUNCTIONFS_DESCRIPTORS_MAGIC);
+             v1_descriptor.header.length = cpu_to_le32(sizeof(v1_descriptor));
