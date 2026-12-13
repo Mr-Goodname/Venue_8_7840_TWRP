@@ -290,10 +290,13 @@ int DataManager::SaveValues()
 	mPersist.SetFile(mBackingFile);
 	mPersist.SetFileVersion(FILE_VERSION);
 	pthread_mutex_lock(&m_valuesLock);
-	mPersist.SaveValues();
+	int saved = mPersist.SaveValues();
 	pthread_mutex_unlock(&m_valuesLock);
+	if (saved != 0) {
+		LOGINFO("Could not save settings to '%s'\n", mBackingFile.c_str());
+		return -1;
+	}
 
-	tw_set_default_metadata(mBackingFile.c_str());
 	LOGINFO("Saved settings file values to '%s'\n", mBackingFile.c_str());
 #endif // ifdef TW_OEM_BUILD
 	return 0;

@@ -1,0 +1,431 @@
+diff --git a/Android.mk b/Android.mk
+index 85b6ed2..a6b10e8 100755
+--- a/Android.mk
++++ b/Android.mk
+@@ -233,14 +233,16 @@ ifeq ($(TW_FORCE_USE_BUSYBOX), true)
+ else
+     TW_USE_TOOLBOX := true
+ endif
+-ifeq ($(TW_EXCLUDE_MTP),)
+-    LOCAL_SHARED_LIBRARIES += libtwrpmtp-ffs
+-endif
+ else
+-ifeq ($(TW_EXCLUDE_MTP),)
+-    LOCAL_CFLAGS += -DTW_HAS_LEGACY_MTP
+-    LOCAL_SHARED_LIBRARIES += libtwrpmtp-legacy
++    TW_USE_LEGACY_MTP := true
+ endif
++ifeq ($(TW_EXCLUDE_MTP),)
++    ifeq ($(TW_USE_LEGACY_MTP),true)
++        LOCAL_CFLAGS += -DTW_HAS_LEGACY_MTP
++        LOCAL_SHARED_LIBRARIES += libtwrpmtp-legacy
++    else
++        LOCAL_SHARED_LIBRARIES += libtwrpmtp-ffs
++    endif
+ endif
+ 
+ ifeq ($(BOARD_USES_RECOVERY_AS_BOOT), true)
+@@ -899,7 +901,7 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -le 25; echo $$?),0)
+ include $(commands_TWRP_local_path)/bootloader_message/Android.mk
+ endif
+ 
+-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 28; echo $$?),0)
++ifneq ($(TW_USE_LEGACY_MTP),true)
+     include $(commands_TWRP_local_path)/mtp/ffs/Android.mk
+ else
+     include $(commands_TWRP_local_path)/mtp/legacy/Android.mk
+diff --git a/data.cpp b/data.cpp
+index bc31a65..b316616 100755
+--- a/data.cpp
++++ b/data.cpp
+@@ -290,10 +290,13 @@ int DataManager::SaveValues()
+ 	mPersist.SetFile(mBackingFile);
+ 	mPersist.SetFileVersion(FILE_VERSION);
+ 	pthread_mutex_lock(&m_valuesLock);
+-	mPersist.SaveValues();
++	int saved = mPersist.SaveValues();
+ 	pthread_mutex_unlock(&m_valuesLock);
++	if (saved != 0) {
++		LOGINFO("Could not save settings to '%s'\n", mBackingFile.c_str());
++		return -1;
++	}
+ 
+-	tw_set_default_metadata(mBackingFile.c_str());
+ 	LOGINFO("Saved settings file values to '%s'\n", mBackingFile.c_str());
+ #endif // ifdef TW_OEM_BUILD
+ 	return 0;
+diff --git a/gui/action.cpp b/gui/action.cpp
+index f52b999..9362260 100755
+--- a/gui/action.cpp
++++ b/gui/action.cpp
+@@ -1936,6 +1936,11 @@ int GUIAction::mountsystemtoggle(std::string arg)
+ 			if (remount_system) {
+ 				Part->Mount(true);
+ 			}
++			// Save both choices now, including when the next reboot is via ADB.
++			if (!DataManager::GetIntValue(TW_IS_ENCRYPTED) || DataManager::GetIntValue(TW_IS_DECRYPTED)) {
++				if (DataManager::Flush() != 0)
++					LOGERR("Cannot persist the system mount preference. Check storage.\n");
++			}
+ 			op_status = 0; // success
+ 		} else {
+ 			op_status = 1; // fail
+@@ -1950,9 +1955,6 @@ int GUIAction::mountsystemtoggle(std::string arg)
+ 			if (remount_vendor) {
+ 				Part->Mount(true);
+ 			}
+-			op_status = 0; // success
+-		} else {
+-			op_status = 1; // fail
+ 		}
+ 	}
+ 
+diff --git a/infomanager.cpp b/infomanager.cpp
+index 275c70c..17ccd89 100644
+--- a/infomanager.cpp
++++ b/infomanager.cpp
+@@ -136,7 +136,9 @@ int InfoManager::SaveValues(void) {
+ 		fwrite(&length, 1, sizeof(unsigned short), out);
+ 		fwrite(iter->second.c_str(), 1, length, out);
+ 	}
+-	fclose(out);
++	const bool failed = ferror(out) != 0;
++	if (fclose(out) != 0 || failed)
++		return -1;
+ 	tw_set_default_metadata(File.c_str());
+ 	return 0;
+ }
+diff --git a/mtp/legacy/MtpServer.cpp b/mtp/legacy/MtpServer.cpp
+index c4e1cd3..db513b4 100644
+--- a/mtp/legacy/MtpServer.cpp
++++ b/mtp/legacy/MtpServer.cpp
+@@ -163,7 +163,7 @@ MtpStorage* MtpServer::getStorage(MtpStorageID id) {
+ 	MTPD("getStorage\n");
+ 	if (id == 0) {
+ 		MTPD("mStorages\n");
+-		return mStorages[0];
++		return mStorages.size() ? mStorages[0] : nullptr;
+ 	}
+ 	for (size_t i = 0; i < mStorages.size(); i++) {
+ 		MtpStorage* storage = mStorages[i];
+@@ -950,6 +950,7 @@ MtpResponseCode MtpServer::doSendObjectInfo() {
+ 	MtpObjectHandle parent = mRequest.getParameter(2);
+ 	if (!storage)
+ 		return MTP_RESPONSE_INVALID_STORAGE_ID;
++	storageID = storage->getStorageID();
+ 
+ 	// special case the root
+ 	if (parent == MTP_PARENT_ROOT) {
+diff --git a/mtp/legacy/mtp_MtpDatabase.cpp b/mtp/legacy/mtp_MtpDatabase.cpp
+index 5eb7d8e..e1731d7 100644
+--- a/mtp/legacy/mtp_MtpDatabase.cpp
++++ b/mtp/legacy/mtp_MtpDatabase.cpp
+@@ -248,15 +248,25 @@ MtpObjectHandleList* MyMtpDatabase::getObjectList(MtpStorageID storageID,
+ 									MtpObjectFormat format,
+ 									MtpObjectHandle parent) {
+ 	MTPD("storageID: %d\n", storageID);
+-	MtpObjectHandleList* list = storagemap[storageID]->getObjectList(storageID, parent);
+-	MTPD("list: %d\n", list->size());
+-	return list;
++	// A host may request handles across all stores before choosing one.
++	// Never insert an empty storage pointer for a wildcard or stale ID.
++	MtpObjectHandleList *handles = new MtpObjectHandleList();
++	for (const auto &entry : storagemap) {
++		if (storageID != 0xFFFFFFFF && storageID != 0 &&
++			storageID != static_cast<MtpStorageID>(entry.first))
++			continue;
++		MtpObjectHandleList *items = entry.second->getObjectList(entry.first, parent);
++		for (size_t i = 0; i < items->size(); ++i)
++			handles->push((*items)[i]);
++		delete items;
++	}
++	return handles;
+ }
+ 
+ int MyMtpDatabase::getNumObjects(MtpStorageID storageID,
+ 									MtpObjectFormat format,
+ 									MtpObjectHandle parent) {
+-	MtpObjectHandleList* list = storagemap[storageID]->getObjectList(storageID, parent);
++	MtpObjectHandleList* list = getObjectList(storageID, format, parent);
+ 	int size = list->size();
+ 	delete list;
+ 	return size;
+diff --git a/mtp/legacy/mtp_MtpServer.cpp b/mtp/legacy/mtp_MtpServer.cpp
+index 1ebe5f5..9caaa39 100644
+--- a/mtp/legacy/mtp_MtpServer.cpp
++++ b/mtp/legacy/mtp_MtpServer.cpp
+@@ -35,15 +35,7 @@
+ 
+ #include <string>
+ 
+-void twmtp_MtpServer::start()
+-{
+-	usePtp =  false;
+-	MyMtpDatabase* mtpdb = new MyMtpDatabase();
+-	/* Sleep for a bit before we open the MTP USB device because some
+-	 * devices are not ready due to the kernel not responding to our
+-	 * sysfs requests right away.
+-	 */
+-	usleep(800000);
++int twmtp_MtpServer::open_device() {
+ #ifdef USB_MTP_DEVICE
+ #define STRINGIFY(x) #x
+ #define EXPAND(x) STRINGIFY(x)
+@@ -52,11 +44,26 @@ void twmtp_MtpServer::start()
+ #else
+ 	const char* mtp_device = "/dev/mtp_usb";
+ #endif
+-	int fd = open(mtp_device, O_RDWR);
+-	if (fd < 0) {
+-		MTPE("could not open MTP driver, errno: %d\n", errno);
+-		return;
++	// Only one open is allowed. Pass the open descriptor to the child.
++	for (int i = 0; i < 20; ++i) {
++		int fd = open(mtp_device, O_RDWR | O_CLOEXEC);
++		if (fd >= 0)
++			return fd;
++		if (i < 19)
++			usleep(50000);
+ 	}
++	MTPE("could not open MTP driver, errno: %d\n", errno);
++	return -1;
++}
++
++void twmtp_MtpServer::start(int fd)
++{
++	if (fd < 0)
++		fd = open_device();
++	if (fd < 0)
++		return;
++	usePtp = false;
++	MyMtpDatabase* mtpdb = new MyMtpDatabase();
+ 	MTPD("fd: %d\n", fd);
+ 	server = new MtpServer(mtpdb, usePtp, 0, 0664, 0775);
+ 	refserver = server;
+@@ -70,8 +77,8 @@ void twmtp_MtpServer::start()
+ 	// This loop restarts the MTP process if the device is unplugged and replugged in
+ 	while (true) {
+ 		server->run(fd);
+-		fd = open(mtp_device, O_RDWR);
+ 		usleep(800000);
++		fd = open_device();
+ 	}
+ }
+ 
+diff --git a/mtp/legacy/mtp_MtpServer.hpp b/mtp/legacy/mtp_MtpServer.hpp
+index 99f63d5..984c06d 100644
+--- a/mtp/legacy/mtp_MtpServer.hpp
++++ b/mtp/legacy/mtp_MtpServer.hpp
+@@ -43,7 +43,8 @@ typedef std::vector<storage*> storages;
+ 
+ class twmtp_MtpServer {
+ 	public:
+-		void start();
++		static int open_device();
++		void start(int fd = -1);
+ 		void cleanup();
+ 		void send_object_added(int handle);
+ 		void send_object_removed(int handle);
+diff --git a/mtp/legacy/twrpMtp.cpp b/mtp/legacy/twrpMtp.cpp
+index 2b2de01..8b74562 100644
+--- a/mtp/legacy/twrpMtp.cpp
++++ b/mtp/legacy/twrpMtp.cpp
+@@ -73,6 +73,7 @@ twrpMtp::twrpMtp(int debug_enabled) {
+ 		MtpDebug::enableDebug();
+ 	mtpstorages = new storages;
+ 	mtp_read_pipe = -1;
++	device_fd = -1;
+ }
+ 
+ int twrpMtp::start(void) {
+@@ -80,7 +81,7 @@ int twrpMtp::start(void) {
+ 	twmtp_MtpServer *mtp = new twmtp_MtpServer();
+ 	mtp->set_storages(mtpstorages);
+ 	mtp->set_read_pipe(mtp_read_pipe);
+-	mtp->start();
++	mtp->start(device_fd);
+ 	return 0;
+ }
+ 
+@@ -93,8 +94,12 @@ pthread_t twrpMtp::threadserver(void) {
+ }
+ 
+ pid_t twrpMtp::forkserver(int mtppipe[2]) {
++	device_fd = twmtp_MtpServer::open_device();
++	if (device_fd < 0)
++		return 0;
+ 	pid_t pid;
+ 	if ((pid = fork()) == -1) {
++		close(device_fd);
+ 		MTPE("MTP fork failed.\n");
+ 		return 0;
+ 	}
+@@ -107,6 +112,8 @@ pid_t twrpMtp::forkserver(int mtppipe[2]) {
+ 		close(mtppipe[0]);
+ 		_exit(0);
+ 	} else {
++		close(device_fd);
++		device_fd = -1;
+ 		return pid;
+ 	}
+ 	return 0;
+diff --git a/mtp/legacy/twrpMtp.hpp b/mtp/legacy/twrpMtp.hpp
+index 9ad270c..12317f2 100644
+--- a/mtp/legacy/twrpMtp.hpp
++++ b/mtp/legacy/twrpMtp.hpp
+@@ -44,5 +44,6 @@ class twrpMtp {
+ 		storages *mtpstorages;
+ 		storage *s;
+ 		int mtp_read_pipe;
++		int device_fd;
+ };
+ #endif
+diff --git a/partition.cpp b/partition.cpp
+index 981a62c..15f2120 100755
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1579,13 +1579,16 @@ bool TWPartition::Mount(bool Display_Error) {
+ 	}
+ 
+ 	// Retain noload on mounts that must avoid replaying the ext4 journal.
+-	const bool require_mount_options = Mount_Options == "noload";
++	const bool system_probe = (Mount_Point == "/s" || Mount_Point == "/system") &&
++		Current_File_System == "ext4" && (flags & MS_RDONLY) && Mount_Options.empty();
++	const char *options = system_probe ? "noload" : Mount_Options.c_str();
++	const bool require_mount_options = system_probe || Mount_Options == "noload";
+ 	string mount_fs = Current_File_System;
+ 	if (Current_File_System == "exfat" && TWFunc::Path_Exists("/sys/module/texfat"))
+ 		mount_fs = "texfat";
+ 
+ 	if (!exfat_mounted &&
+-		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&
++		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, options) != 0 &&
+ 		(require_mount_options ||
+ 		 mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0)) {
+ #ifdef TW_NO_EXFAT_FUSE
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index e58e8ff..eed0976 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -97,6 +97,7 @@ std::vector<users_struct> Users_List;
+ 
+ TWPartitionManager::TWPartitionManager(void) {
+ 	mtp_was_enabled = false;
++	mtppid = 0;
+ 	mtp_write_fd = -1;
+ 	uevent_pfd.fd = -1;
+ 	stop_backup.set_value(0);
+@@ -2487,6 +2488,23 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
+ 	return res;
+ }
+ 
++// The old Intel init consumes property changes asynchronously. Do not let
++// sideload stop adbd until the composite gadget has returned to ADB-only.
++static bool wait_for_venue_usb(const char *config) {
++	char value[PROPERTY_VALUE_MAX];
++	property_get("ro.recovery.port", value, "");
++	if (strcmp(value, "dell-venue-7840") != 0)
++		return true;
++	for (int tries = 0; tries < 100; ++tries) {
++		property_get("sys.usb.state", value, "");
++		if (!strcmp(value, config))
++			return true;
++		usleep(20000);
++	}
++	LOGINFO("Timeout switching USB gadget to '%s'\n", config);
++	return false;
++}
++
+ bool TWPartitionManager::Enable_MTP(void) {
+ #ifdef TW_HAS_MTP
+ 	if (mtppid) {
+@@ -2507,6 +2525,7 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 		char vendor[PROPERTY_VALUE_MAX];
+ 		char product[PROPERTY_VALUE_MAX];
+ 		property_set("sys.usb.config", "none");
++		wait_for_venue_usb("none");
+ 		property_get("usb.vendor", vendor, "18D1");
+ 		property_get("usb.product.mtpadb", product, "4EE2");
+ 		string vendorstr = vendor;
+@@ -2514,6 +2533,12 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
+ 		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
+ 		property_set("sys.usb.config", "mtp,adb");
++		if (!wait_for_venue_usb("mtp,adb")) {
++			close(mtppipe[0]);
++			close(mtppipe[1]);
++			Disable_MTP();
++			return false;
++		}
+ 	}
+ 	/* To enable MTP debug, use the twrp command line feature:
+ 	 * twrp set tw_mtp_debug 1
+@@ -2529,6 +2554,7 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 	} else {
+ 		close(mtppipe[0]);
+ 		close(mtppipe[1]);
++		Disable_MTP();
+ 		gui_err("mtp_fail=Failed to enable MTP");
+ 		return false;
+ 	}
+@@ -2563,6 +2589,7 @@ bool TWPartitionManager::Disable_MTP(void) {
+ 		char vendor[PROPERTY_VALUE_MAX];
+ 		char product[PROPERTY_VALUE_MAX];
+ 		property_set("sys.usb.config", "none");
++		wait_for_venue_usb("none");
+ 		property_get("usb.vendor", vendor, "18D1");
+ 		property_get("usb.product.adb", product, "D001");
+ 		string vendorstr = vendor;
+@@ -2576,14 +2603,17 @@ bool TWPartitionManager::Disable_MTP(void) {
+ 		LOGINFO("Disabling MTP\n");
+ 		int status;
+ 		kill(mtppid, SIGKILL);
++		// Reap only the MTP child, even when sideload is starting.
++		TEMP_FAILURE_RETRY(waitpid(mtppid, &status, 0));
+ 		mtppid = 0;
+-		// We don't care about the exit value, but this prevents a zombie process
+-		waitpid(mtppid, &status, 0);
+ 		close(mtp_write_fd);
+ 		mtp_write_fd = -1;
+ 	}
+ #endif
+-	property_set("sys.usb.config", "adb");
++	if (strcmp(old_value, "adb") != 0) {
++		property_set("sys.usb.config", "adb");
++		wait_for_venue_usb("adb");
++	}
+ #ifdef TW_HAS_MTP
+ 	DataManager::SetValue("tw_mtp_enabled", 0);
+ 	return true;
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index 17636ae..9efc29b 100644
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -158,7 +158,7 @@ else
+     TW_EXCLUDE_MTP := true
+ endif
+ 
+-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 28; echo $$?),0)
++ifneq ($(TW_USE_LEGACY_MTP),true)
+ ifneq ($(TW_EXCLUDE_MTP), true)
+     RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libtwrpmtp-ffs.so
+     RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libasyncio.so
+diff --git a/twrp-functions.cpp b/twrp-functions.cpp
+index ddccd3e..9c424bb 100755
+--- a/twrp-functions.cpp
++++ b/twrp-functions.cpp
+@@ -1201,10 +1201,12 @@ std::string TWFunc::to_string(unsigned long value) {
+ }
+ 
+ void TWFunc::Disable_Stock_Recovery_Replace(void) {
++	if (DataManager::GetIntValue("tw_mount_system_ro") != 0)
++		return;
+ 	if (PartitionManager.Mount_By_Path(PartitionManager.Get_Android_Root_Path(), false)) {
+ 		// Disable flashing of stock recovery
+-		if (TWFunc::Path_Exists("/system/recovery-from-boot.p")) {
+-			rename("/system/recovery-from-boot.p", "/system/recovery-from-boot.bak");
++		if (TWFunc::Path_Exists("/system/recovery-from-boot.p") &&
++			rename("/system/recovery-from-boot.p", "/system/recovery-from-boot.bak") == 0) {
+ 			gui_msg("rename_stock=Renamed stock recovery file in /system to prevent the stock ROM from replacing TWRP.");
+ 			sync();
+ 		}

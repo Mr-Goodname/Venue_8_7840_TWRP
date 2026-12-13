@@ -25,20 +25,24 @@ def unpack_boot(image):
             image[second_at:second_at + second])
 
 
-def newc_files(archive):
+def newc_entries(archive):
+    """Preserve metadata and the trailer when rebuilding the FDE ramdisk."""
     offset = 0
-    files = {}
     while archive[offset:offset + 6] == b"070701":
         fields = [int(archive[offset + start:offset + start + 8], 16) for start in range(6, 110, 8)]
         name_at = offset + 110
         name = archive[name_at:name_at + fields[11] - 1].decode().removeprefix("./")
-        if name == "TRAILER!!!":
-            return files
         data_at = align(name_at + fields[11], 4)
         end = data_at + fields[6]
-        files[name] = archive[data_at:end]
+        yield name, fields, archive[data_at:end]
+        if name == "TRAILER!!!":
+            return
         offset = align(end, 4)
     raise ValueError("Invalid newc archive")
+
+
+def newc_files(archive):
+    return {name: data for name, _, data in newc_entries(archive) if name != "TRAILER!!!"}
 
 
 def main():
@@ -70,6 +74,20 @@ def main():
             if files[name] != base_files[name]:
                 raise ValueError(f"CWM base {name} differs")
         properties = files["default.prop"]
+        rc = files["init.rc"]
+        for line in (b"iSerial ${ro.serialno}", b"functions mtp,adb", b"idProduct B14B",
+                     b"idProduct B149", b"mount functionfs adb", b"sys.usb.ffs.legacy_ss 1"):
+            if line not in rc:
+                raise ValueError(f"Missing legacy USB setup: {line!r}")
+        if b"/sys/class/power_supply/max17047_battery" not in files["sbin/recovery"]:
+            raise ValueError("Wrong battery path")
+        if b"libtwrpmtp-legacy.so" not in files["sbin/recovery"] or b"/dev/mtp_usb" not in files["sbin/libtwrpmtp-legacy.so"]:
+            raise ValueError("Missing legacy MTP backend")
+        mounts = {line.split()[0]: line for line in files["etc/recovery.fstab"].splitlines() if line.startswith(b"/")}
+        if b"encryptable=/factory/userdata_footer" not in mounts[b"/data"] or b"fsflags=nosuid,nodev,noatime" not in mounts[b"/data"]:
+            raise ValueError("Wrong user storage configuration")
+        if b"fsflags=ro,noload" not in mounts[b"/factory"]:
+            raise ValueError("Factory must be read-only during decryption")
     else:
         (_, length), = struct.iter_unpack("<II", files["sepolicy"][:8])
         if struct.unpack_from("<I", files["sepolicy"], 8 + length)[0] != 28:

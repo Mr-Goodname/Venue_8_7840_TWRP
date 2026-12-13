@@ -8,6 +8,9 @@ import pathlib
 import struct
 
 
+FDE_SHA256 = "9918fadff2a46ab66a220a23e0127ff707aa1d7fc84010007504fc9127fcff9c"
+
+
 def read_header(image):
     if not image.startswith(b"ANDROID!") or len(image) < 2048:
         raise ValueError("Expected an Android boot image with a legacy header")
@@ -22,12 +25,17 @@ def main():
     parser.add_argument("base", type=pathlib.Path)
     parser.add_argument("ramdisk", type=pathlib.Path)
     parser.add_argument("output", type=pathlib.Path)
-    parser.add_argument("--cwm-base", action="store_true", help="Use the hardware-tested Dell/CWM boot image")
+    base = parser.add_mutually_exclusive_group()
+    base.add_argument("--fde-base", action="store_true", help="Use the original Venue7840-fde release")
+    base.add_argument("--cwm-base", action="store_true", help="Use the hardware-tested Dell/CWM boot image")
     args = parser.parse_args()
 
     stock = args.base.read_bytes()
     ramdisk = args.ramdisk.read_bytes()
-    if args.cwm_base:
+    if args.fde_base:
+        if hashlib.sha256(stock).hexdigest() != FDE_SHA256:
+            parser.error("Use the original twrp-3.7.0_9-Venue7840-fde.img")
+    elif args.cwm_base:
         if hashlib.sha256(stock).hexdigest() != "532caf5f92ecbf3b8bafc03b5b71bf70f8223fba5cd164aeb2510f98ab5120ae":
             parser.error("Use the verified cwm-venue7840.img")
     elif hashlib.sha1(stock).hexdigest() != "10fd0ba29d22729d2d066e328ebcc6e879072068":

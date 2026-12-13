@@ -44,5 +44,6 @@ class twrpMtp {
 		storages *mtpstorages;
 		storage *s;
 		int mtp_read_pipe;
+		int device_fd;
 };
 #endif

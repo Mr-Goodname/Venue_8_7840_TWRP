@@ -35,15 +35,7 @@
 
 #include <string>
 
-void twmtp_MtpServer::start()
-{
-	usePtp =  false;
-	MyMtpDatabase* mtpdb = new MyMtpDatabase();
-	/* Sleep for a bit before we open the MTP USB device because some
-	 * devices are not ready due to the kernel not responding to our
-	 * sysfs requests right away.
-	 */
-	usleep(800000);
+int twmtp_MtpServer::open_device() {
 #ifdef USB_MTP_DEVICE
 #define STRINGIFY(x) #x
 #define EXPAND(x) STRINGIFY(x)
@@ -52,11 +44,26 @@ void twmtp_MtpServer::start()
 #else
 	const char* mtp_device = "/dev/mtp_usb";
 #endif
-	int fd = open(mtp_device, O_RDWR);
-	if (fd < 0) {
-		MTPE("could not open MTP driver, errno: %d\n", errno);
-		return;
+	// Only one open is allowed. Pass the open descriptor to the child.
+	for (int i = 0; i < 20; ++i) {
+		int fd = open(mtp_device, O_RDWR | O_CLOEXEC);
+		if (fd >= 0)
+			return fd;
+		if (i < 19)
+			usleep(50000);
 	}
+	MTPE("could not open MTP driver, errno: %d\n", errno);
+	return -1;
+}
+
+void twmtp_MtpServer::start(int fd)
+{
+	if (fd < 0)
+		fd = open_device();
+	if (fd < 0)
+		return;
+	usePtp = false;
+	MyMtpDatabase* mtpdb = new MyMtpDatabase();
 	MTPD("fd: %d\n", fd);
 	server = new MtpServer(mtpdb, usePtp, 0, 0664, 0775);
 	refserver = server;
@@ -70,8 +77,8 @@ void twmtp_MtpServer::start()
 	// This loop restarts the MTP process if the device is unplugged and replugged in
 	while (true) {
 		server->run(fd);
-		fd = open(mtp_device, O_RDWR);
 		usleep(800000);
+		fd = open_device();
 	}
 }
 

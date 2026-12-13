@@ -37,11 +37,13 @@ TW_FBDEV_TRACK_CHANGES := true
 BOARD_FUNCTIONFS_HAS_SS_COUNT := true
 TW_EXCLUDE_DEFAULT_USB_INIT := true
 TW_NO_USB_STORAGE := true
-TW_EXCLUDE_MTP := true
+# Intel exposes /dev/mtp_usb for MTP and FunctionFS for ADB only.
+TW_USE_LEGACY_MTP := true
+TW_CUSTOM_BATTERY_PATH := /sys/class/power_supply/max17047_battery
 TW_INCLUDE_CRYPTO := true
 TW_INTEL_KEYMASTER0 := true
 TW_THEME := portrait_hdpi
-TW_DEVICE_VERSION := Venue7840
+TW_DEVICE_VERSION := Venue7840-r2
 TW_BRIGHTNESS_PATH := /sys/class/backlight/psb-bl/brightness
 TW_MAX_BRIGHTNESS := 100
 TW_DEFAULT_BRIGHTNESS := 65

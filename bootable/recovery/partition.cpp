@@ -1579,13 +1579,16 @@ bool TWPartition::Mount(bool Display_Error) {
 	}
 
 	// Retain noload on mounts that must avoid replaying the ext4 journal.
-	const bool require_mount_options = Mount_Options == "noload";
+	const bool system_probe = (Mount_Point == "/s" || Mount_Point == "/system") &&
+		Current_File_System == "ext4" && (flags & MS_RDONLY) && Mount_Options.empty();
+	const char *options = system_probe ? "noload" : Mount_Options.c_str();
+	const bool require_mount_options = system_probe || Mount_Options == "noload";
 	string mount_fs = Current_File_System;
 	if (Current_File_System == "exfat" && TWFunc::Path_Exists("/sys/module/texfat"))
 		mount_fs = "texfat";
 
 	if (!exfat_mounted &&
-		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, Mount_Options.c_str()) != 0 &&
+		mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, options) != 0 &&
 		(require_mount_options ||
 		 mount(Actual_Block_Device.c_str(), Mount_Point.c_str(), mount_fs.c_str(), flags, NULL) != 0)) {
 #ifdef TW_NO_EXFAT_FUSE

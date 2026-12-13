@@ -73,6 +73,7 @@ twrpMtp::twrpMtp(int debug_enabled) {
 		MtpDebug::enableDebug();
 	mtpstorages = new storages;
 	mtp_read_pipe = -1;
+	device_fd = -1;
 }
 
 int twrpMtp::start(void) {
@@ -80,7 +81,7 @@ int twrpMtp::start(void) {
 	twmtp_MtpServer *mtp = new twmtp_MtpServer();
 	mtp->set_storages(mtpstorages);
 	mtp->set_read_pipe(mtp_read_pipe);
-	mtp->start();
+	mtp->start(device_fd);
 	return 0;
 }
 
@@ -93,8 +94,12 @@ pthread_t twrpMtp::threadserver(void) {
 }
 
 pid_t twrpMtp::forkserver(int mtppipe[2]) {
+	device_fd = twmtp_MtpServer::open_device();
+	if (device_fd < 0)
+		return 0;
 	pid_t pid;
 	if ((pid = fork()) == -1) {
+		close(device_fd);
 		MTPE("MTP fork failed.\n");
 		return 0;
 	}
@@ -107,6 +112,8 @@ pid_t twrpMtp::forkserver(int mtppipe[2]) {
 		close(mtppipe[0]);
 		_exit(0);
 	} else {
+		close(device_fd);
+		device_fd = -1;
 		return pid;
 	}
 	return 0;

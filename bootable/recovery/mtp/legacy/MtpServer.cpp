@@ -163,7 +163,7 @@ MtpStorage* MtpServer::getStorage(MtpStorageID id) {
 	MTPD("getStorage\n");
 	if (id == 0) {
 		MTPD("mStorages\n");
-		return mStorages[0];
+		return mStorages.size() ? mStorages[0] : nullptr;
 	}
 	for (size_t i = 0; i < mStorages.size(); i++) {
 		MtpStorage* storage = mStorages[i];
@@ -950,6 +950,7 @@ MtpResponseCode MtpServer::doSendObjectInfo() {
 	MtpObjectHandle parent = mRequest.getParameter(2);
 	if (!storage)
 		return MTP_RESPONSE_INVALID_STORAGE_ID;
+	storageID = storage->getStorageID();
 
 	// special case the root
 	if (parent == MTP_PARENT_ROOT) {

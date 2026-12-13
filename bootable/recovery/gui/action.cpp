@@ -1936,6 +1936,11 @@ int GUIAction::mountsystemtoggle(std::string arg)
 			if (remount_system) {
 				Part->Mount(true);
 			}
+			// Save both choices now, including when the next reboot is via ADB.
+			if (!DataManager::GetIntValue(TW_IS_ENCRYPTED) || DataManager::GetIntValue(TW_IS_DECRYPTED)) {
+				if (DataManager::Flush() != 0)
+					LOGERR("Cannot persist the system mount preference. Check storage.\n");
+			}
 			op_status = 0; // success
 		} else {
 			op_status = 1; // fail
@@ -1950,9 +1955,6 @@ int GUIAction::mountsystemtoggle(std::string arg)
 			if (remount_vendor) {
 				Part->Mount(true);
 			}
-			op_status = 0; // success
-		} else {
-			op_status = 1; // fail
 		}
 	}
 

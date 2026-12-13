@@ -248,15 +248,25 @@ MtpObjectHandleList* MyMtpDatabase::getObjectList(MtpStorageID storageID,
 									MtpObjectFormat format,
 									MtpObjectHandle parent) {
 	MTPD("storageID: %d\n", storageID);
-	MtpObjectHandleList* list = storagemap[storageID]->getObjectList(storageID, parent);
-	MTPD("list: %d\n", list->size());
-	return list;
+	// A host may request handles across all stores before choosing one.
+	// Never insert an empty storage pointer for a wildcard or stale ID.
+	MtpObjectHandleList *handles = new MtpObjectHandleList();
+	for (const auto &entry : storagemap) {
+		if (storageID != 0xFFFFFFFF && storageID != 0 &&
+			storageID != static_cast<MtpStorageID>(entry.first))
+			continue;
+		MtpObjectHandleList *items = entry.second->getObjectList(entry.first, parent);
+		for (size_t i = 0; i < items->size(); ++i)
+			handles->push((*items)[i]);
+		delete items;
+	}
+	return handles;
 }
 
 int MyMtpDatabase::getNumObjects(MtpStorageID storageID,
 									MtpObjectFormat format,
 									MtpObjectHandle parent) {
-	MtpObjectHandleList* list = storagemap[storageID]->getObjectList(storageID, parent);
+	MtpObjectHandleList* list = getObjectList(storageID, format, parent);
 	int size = list->size();
 	delete list;
 	return size;

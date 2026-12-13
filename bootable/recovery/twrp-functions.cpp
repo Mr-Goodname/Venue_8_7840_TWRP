@@ -1201,10 +1201,12 @@ std::string TWFunc::to_string(unsigned long value) {
 }
 
 void TWFunc::Disable_Stock_Recovery_Replace(void) {
+	if (DataManager::GetIntValue("tw_mount_system_ro") != 0)
+		return;
 	if (PartitionManager.Mount_By_Path(PartitionManager.Get_Android_Root_Path(), false)) {
 		// Disable flashing of stock recovery
-		if (TWFunc::Path_Exists("/system/recovery-from-boot.p")) {
-			rename("/system/recovery-from-boot.p", "/system/recovery-from-boot.bak");
+		if (TWFunc::Path_Exists("/system/recovery-from-boot.p") &&
+			rename("/system/recovery-from-boot.p", "/system/recovery-from-boot.bak") == 0) {
 			gui_msg("rename_stock=Renamed stock recovery file in /system to prevent the stock ROM from replacing TWRP.");
 			sync();
 		}

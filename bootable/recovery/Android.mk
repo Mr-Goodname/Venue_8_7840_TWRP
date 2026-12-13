@@ -233,14 +233,16 @@ ifeq ($(TW_FORCE_USE_BUSYBOX), true)
 else
     TW_USE_TOOLBOX := true
 endif
-ifeq ($(TW_EXCLUDE_MTP),)
-    LOCAL_SHARED_LIBRARIES += libtwrpmtp-ffs
-endif
 else
-ifeq ($(TW_EXCLUDE_MTP),)
-    LOCAL_CFLAGS += -DTW_HAS_LEGACY_MTP
-    LOCAL_SHARED_LIBRARIES += libtwrpmtp-legacy
+    TW_USE_LEGACY_MTP := true
 endif
+ifeq ($(TW_EXCLUDE_MTP),)
+    ifeq ($(TW_USE_LEGACY_MTP),true)
+        LOCAL_CFLAGS += -DTW_HAS_LEGACY_MTP
+        LOCAL_SHARED_LIBRARIES += libtwrpmtp-legacy
+    else
+        LOCAL_SHARED_LIBRARIES += libtwrpmtp-ffs
+    endif
 endif
 
 ifeq ($(BOARD_USES_RECOVERY_AS_BOOT), true)
@@ -899,7 +901,7 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -le 25; echo $$?),0)
 include $(commands_TWRP_local_path)/bootloader_message/Android.mk
 endif
 
-ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 28; echo $$?),0)
+ifneq ($(TW_USE_LEGACY_MTP),true)
     include $(commands_TWRP_local_path)/mtp/ffs/Android.mk
 else
     include $(commands_TWRP_local_path)/mtp/legacy/Android.mk

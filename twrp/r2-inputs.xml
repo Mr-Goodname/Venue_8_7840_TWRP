@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <remote name="aosp" fetch="https://android.googlesource.com/" />
+  <remote name="omnirom" fetch="https://github.com/omnirom/" />
+  <remote name="LineageOS" fetch="https://github.com/LineageOS/" />
+  <project name="android_bionic" path="bionic" remote="omnirom" revision="37066b65aaefc64c7c1efceaedac7350daa918f6" />
+  <project name="android_system_core_old" path="system/core" remote="omnirom" revision="53782f5cc24fed4e332a0ac89b628f9ab17db0b4" />
+  <project name="platform/prebuilts/clang/host/linux-x86" path="prebuilts/clang/host/linux-x86" remote="aosp" revision="f3bab93ac0f11f0c348b278a657c4c7ac425d628" />
+  <project name="platform/prebuilts/ndk" path="prebuilts/ndk" remote="aosp" revision="7602a59fae84a55e87f3b616c4730b643ea70690" />
+  <project name="android_external_libcxx" path="external/libcxx" remote="LineageOS" revision="0dfca9975f466d77ebb15f4d3cf4442b15384ae4" />
+  <project name="platform/external/libcxxabi" path="external/libcxxabi" remote="aosp" revision="a13dc9a5c69d05d8f285b0ab52e7b1ebadf4dc50" />
+  <project name="android_external_selinux" path="external/selinux" remote="LineageOS" revision="5137b7db929672532b4cd7810704ec4e2d61df1f" />
+  <project name="android_external_zlib" path="external/zlib" remote="LineageOS" revision="9d95fc4954df1e26e9047447eef63aa905016049" />
+  <project name="platform/external/boringssl" path="external/boringssl" remote="aosp" revision="98697a9a252a4146c61fbb86169b698d71da165d" />
+  <project name="android_system_extras" path="system/extras" remote="LineageOS" revision="7c822595d47ee99a4afc27dd15e84cd92be83a17" />
+  <project name="android_hardware_libhardware" path="hardware/libhardware" remote="LineageOS" revision="8caddb38009ef6f4fd650795637891698e34bb3d" />
+  <project name="android_external_e2fsprogs" path="external/e2fsprogs" remote="LineageOS" revision="b2b145280baaf6a9d67c6d6c142e00938d5a125d" />
+</manifest>

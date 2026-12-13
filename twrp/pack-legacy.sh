@@ -58,23 +58,7 @@ if [[ -f "$root/sbin/libcryptfsfde.so" ]]; then
     install -m 0755 "$source_tree/device/dell/BB/recovery/venue-keymaster.sh" "$root/sbin/venue-keymaster.sh"
 fi
 
-cp "$repo_dir/../tools/init.venue-recovery.rc" "$root/init.rc"
-cat >> "$root/init.rc" <<'INIT'
-
-on init
-    mkdir /sideload 0755 root root
-
-on boot
-    setprop sys.usb.ffs.aio_compat 1
-    setprop sys.usb.ffs.legacy_ss 1
-    insmod /lib/modules/tngdisp.ko
-    insmod /lib/modules/rmi4.ko
-    start recovery
-
-service recovery /system/bin/sh /start-twrp.sh
-    oneshot
-    seclabel u:r:recovery:s0
-INIT
+install -m 0750 "$repo_dir/init.venue-twrp.rc" "$root/init.rc"
 install -m 0755 "$repo_dir/start-twrp.sh" "$root/start-twrp.sh"
 sed -i 's/^ro.build.version.sdk=.*/ro.build.version.sdk=28/' "$root/default.prop"
 

@@ -43,7 +43,8 @@ typedef std::vector<storage*> storages;
 
 class twmtp_MtpServer {
 	public:
-		void start();
+		static int open_device();
+		void start(int fd = -1);
 		void cleanup();
 		void send_object_added(int handle);
 		void send_object_removed(int handle);

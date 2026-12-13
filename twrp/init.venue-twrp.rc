@@ -1,0 +1,87 @@
+on early-init
+    start ueventd
+
+on init
+    export PATH /sbin:/system/bin
+    export ANDROID_ROOT /system
+    export ANDROID_DATA /data
+    symlink /system/etc /etc
+    symlink /dev/block/pci/pci0000:00/0000:00:01.0/by-name /dev/block/by-name
+    mount tmpfs tmpfs /tmp mode=0755
+
+on late-init
+    trigger boot
+
+on boot
+    write /sys/devices/virtual/misc/watchdog/counter 0
+    start watchdogd
+    start thermald
+    mkdir /dev/usb-ffs 0770 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+    # The stock kernel uses FunctionFS for ADB and /dev/mtp_usb for MTP.
+    setprop usb.vendor 413C
+    setprop usb.product.adb B149
+    setprop usb.product.mtpadb B14B
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/iManufacturer Dell
+    write /sys/class/android_usb/android0/iProduct "Venue 8 7840 TWRP"
+    write /sys/class/android_usb/android0/iSerial ${ro.serialno}
+    write /sys/class/android_usb/android0/f_ffs/aliases adb
+    write /sys/bus/pci/devices/0000:00:02.3/sdis 0
+    setprop sys.usb.config adb
+
+on property:sys.usb.config=none
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/bDeviceClass 0
+    setprop sys.usb.state none
+
+on property:sys.usb.config=adb
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 413C
+    write /sys/class/android_usb/android0/idProduct B149
+    write /sys/class/android_usb/android0/functions adb
+    start adbd
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state adb
+
+on property:sys.usb.config=mtp,adb
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 413C
+    write /sys/class/android_usb/android0/idProduct B14B
+    write /sys/class/android_usb/android0/functions mtp,adb
+    start adbd
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state mtp,adb
+
+on property:sys.powerctl=*
+    powerctl ${sys.powerctl}
+
+service ueventd /sbin/ueventd
+    seclabel u:r:ueventd:s0
+
+service adbd /sbin/adbd
+    user root
+    group root shell log
+    seclabel u:r:adbd:s0
+
+service watchdogd /sbin/watchdogd 60 20
+    oneshot
+    seclabel u:r:watchdogd:s0
+
+service thermald /sbin/thermald ROS
+    user root
+
+on init
+    mkdir /sideload 0755 root root
+
+on boot
+    setprop sys.usb.ffs.aio_compat 1
+    setprop sys.usb.ffs.legacy_ss 1
+    insmod /lib/modules/tngdisp.ko
+    insmod /lib/modules/rmi4.ko
+    start recovery
+
+service recovery /system/bin/sh /start-twrp.sh
+    oneshot
+    seclabel u:r:recovery:s0

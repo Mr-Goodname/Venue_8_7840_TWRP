@@ -97,6 +97,7 @@ std::vector<users_struct> Users_List;
 
 TWPartitionManager::TWPartitionManager(void) {
 	mtp_was_enabled = false;
+	mtppid = 0;
 	mtp_write_fd = -1;
 	uevent_pfd.fd = -1;
 	stop_backup.set_value(0);
@@ -2487,6 +2488,23 @@ TWPartition *TWPartitionManager::Get_Default_Storage_Partition()
 	return res;
 }
 
+// The old Intel init consumes property changes asynchronously. Do not let
+// sideload stop adbd until the composite gadget has returned to ADB-only.
+static bool wait_for_venue_usb(const char *config) {
+	char value[PROPERTY_VALUE_MAX];
+	property_get("ro.recovery.port", value, "");
+	if (strcmp(value, "dell-venue-7840") != 0)
+		return true;
+	for (int tries = 0; tries < 100; ++tries) {
+		property_get("sys.usb.state", value, "");
+		if (!strcmp(value, config))
+			return true;
+		usleep(20000);
+	}
+	LOGINFO("Timeout switching USB gadget to '%s'\n", config);
+	return false;
+}
+
 bool TWPartitionManager::Enable_MTP(void) {
 #ifdef TW_HAS_MTP
 	if (mtppid) {
@@ -2507,6 +2525,7 @@ bool TWPartitionManager::Enable_MTP(void) {
 		char vendor[PROPERTY_VALUE_MAX];
 		char product[PROPERTY_VALUE_MAX];
 		property_set("sys.usb.config", "none");
+		wait_for_venue_usb("none");
 		property_get("usb.vendor", vendor, "18D1");
 		property_get("usb.product.mtpadb", product, "4EE2");
 		string vendorstr = vendor;
@@ -2514,6 +2533,12 @@ bool TWPartitionManager::Enable_MTP(void) {
 		TWFunc::write_to_file("/sys/class/android_usb/android0/idVendor", vendorstr);
 		TWFunc::write_to_file("/sys/class/android_usb/android0/idProduct", productstr);
 		property_set("sys.usb.config", "mtp,adb");
+		if (!wait_for_venue_usb("mtp,adb")) {
+			close(mtppipe[0]);
+			close(mtppipe[1]);
+			Disable_MTP();
+			return false;
+		}
 	}
 	/* To enable MTP debug, use the twrp command line feature:
 	 * twrp set tw_mtp_debug 1
@@ -2529,6 +2554,7 @@ bool TWPartitionManager::Enable_MTP(void) {
 	} else {
 		close(mtppipe[0]);
 		close(mtppipe[1]);
+		Disable_MTP();
 		gui_err("mtp_fail=Failed to enable MTP");
 		return false;
 	}
@@ -2563,6 +2589,7 @@ bool TWPartitionManager::Disable_MTP(void) {
 		char vendor[PROPERTY_VALUE_MAX];
 		char product[PROPERTY_VALUE_MAX];
 		property_set("sys.usb.config", "none");
+		wait_for_venue_usb("none");
 		property_get("usb.vendor", vendor, "18D1");
 		property_get("usb.product.adb", product, "D001");
 		string vendorstr = vendor;
@@ -2576,14 +2603,17 @@ bool TWPartitionManager::Disable_MTP(void) {
 		LOGINFO("Disabling MTP\n");
 		int status;
 		kill(mtppid, SIGKILL);
+		// Reap only the MTP child, even when sideload is starting.
+		TEMP_FAILURE_RETRY(waitpid(mtppid, &status, 0));
 		mtppid = 0;
-		// We don't care about the exit value, but this prevents a zombie process
-		waitpid(mtppid, &status, 0);
 		close(mtp_write_fd);
 		mtp_write_fd = -1;
 	}
 #endif
-	property_set("sys.usb.config", "adb");
+	if (strcmp(old_value, "adb") != 0) {
+		property_set("sys.usb.config", "adb");
+		wait_for_venue_usb("adb");
+	}
 #ifdef TW_HAS_MTP
 	DataManager::SetValue("tw_mtp_enabled", 0);
 	return true;
